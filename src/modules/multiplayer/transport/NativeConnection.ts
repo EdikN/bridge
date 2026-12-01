@@ -8,6 +8,7 @@ export interface NativeEvents {
     syncControl(value: unknown): void
     relay(value: Uint8Array): void
     snapshot(value: Uint8Array): void
+    pong(roundTripMs: number): void
     closed(code: number): void
 }
 
@@ -59,6 +60,13 @@ export default class NativeConnection {
         return this.socket?.bufferedAmount || 0
     }
 
+    // Wall-clock time of the last frame from the server: it keeps running while the page is frozen.
+    get receivedAt(): number {
+        return this.lastReceivedAt
+    }
+
+    private lastReceivedAt = Date.now()
+
     private socket?: WebSocket
 
     private stopped = false
@@ -70,6 +78,8 @@ export default class NativeConnection {
     private reconnectionToken?: string
 
     private join?: { resolve(): void; reject(error: MultiplayerError): void }
+
+    private pingAt?: number
 
     // A network switch leaves the socket hanging: close it right away so the room reconnects.
     private offline = (): void => this.drop(ROOM_CLOSE_CODE.MAY_TRY_RECONNECT)
@@ -107,6 +117,13 @@ export default class NativeConnection {
         this.write(frame(ROOM_FRAME.ROOM_DATA_BYTES, channel, bytes))
     }
 
+    // One probe at a time: a lost reply is dropped with the socket.
+    ping(): void {
+        if (!this.joined || !this.open || this.pingAt !== undefined) return
+        this.pingAt = performance.now()
+        this.write(new Uint8Array([ROOM_FRAME.PING]))
+    }
+
     stop(): void {
         if (this.stopped) return
         this.stopped = true
@@ -122,6 +139,7 @@ export default class NativeConnection {
 
     private receive(data: Uint8Array): void {
         if (this.stopped) return
+        this.lastReceivedAt = Date.now()
         switch (data[0]) {
             case ROOM_FRAME.JOIN_ROOM: {
                 // Reconnection token and serializer id, each prefixed by its byte length
@@ -152,6 +170,12 @@ export default class NativeConnection {
                 this.dispatch(type.value, data.subarray(type.offset))
                 break
             }
+            case ROOM_FRAME.PING:
+                if (this.pingAt !== undefined) {
+                    this.events.pong(performance.now() - this.pingAt)
+                    this.pingAt = undefined
+                }
+                break
             default:
                 break
         }

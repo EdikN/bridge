@@ -545,12 +545,15 @@ describe('GamesWebPlatformBridge', () => {
 
             // From now on the native key is used.
             await storage.set('coins', 8)
+            // Cloud writes are throttled upstream (STORAGE_FLUSH_INTERVAL_MS), so flush explicitly.
+            await storage.flush()
             const fresh = await createOnlineBridge()
             await expect(fresh.getDataFromStorage(['coins'])).resolves.toEqual({ coins: '8' })
             expect(host.requests('storage.set')).toHaveLength(2)
 
             // A delete removes the `ya:` copy too, so the value does not come back.
             await storage.delete('progress')
+            await storage.flush()
             expect(hostSave.progress).toBeUndefined()
             expect(hostSave['ya:progress']).toBeUndefined()
             await expect(fresh.getDataFromStorage(['progress'])).resolves.toEqual({})
@@ -585,10 +588,13 @@ describe('GamesWebPlatformBridge', () => {
             const storage = new StorageModule().initialize(bridge as unknown as StorageBridgeContract)
 
             await expect(storage.get('coins')).resolves.toBe(7)
+            // The guest copy goes up on the next cloud flush (throttled upstream), not on the read.
+            await storage.flush()
             expect(hostSave).toEqual({ coins: '7' })
             expect(window.localStorage.getItem('gw:aim:coins')).toBeNull()
 
             await storage.set('coins', 8)
+            await storage.flush()
             expect(hostSave).toEqual({ coins: '8' })
         })
 

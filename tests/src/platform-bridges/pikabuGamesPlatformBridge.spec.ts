@@ -394,10 +394,13 @@ describe('PikabuGamesPlatformBridge', () => {
             const storage = new StorageModule().initialize(bridge as unknown as StorageBridgeContract)
 
             await storage.set('progress', { level: 3 })
+            // Cloud writes are throttled upstream (STORAGE_FLUSH_INTERVAL_MS), so flush explicitly.
+            await storage.flush()
             await expect(storage.get('progress')).resolves.toEqual({ level: 3 })
             expect(fake.sdk.storage.set).toHaveBeenCalled()
 
             await storage.delete('progress')
+            await storage.flush()
             await expect(storage.get('progress')).resolves.toBeNull()
         })
 

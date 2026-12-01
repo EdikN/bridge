@@ -19,6 +19,7 @@ import type { PlatformBridgeLike } from '../ModuleBase'
 import type { PlatformId } from '../platform/constants'
 import type { DeviceOs, DeviceType } from '../device/constants'
 import type { LaunchSource } from '../../constants'
+import type { GAME_ERROR_TYPE } from './constants'
 
 export interface AnalyticsBridgeOptions {
     sendAnalyticsEvents?: boolean
@@ -33,6 +34,7 @@ export interface AnalyticsBridgeContract extends PlatformBridgeLike {
     deviceOs: DeviceOs
     options: AnalyticsBridgeOptions
     launchSource: LaunchSource | null
+    publishState?: string | null
     isPlatformExternalCallsSupported: boolean
     isPlatformPaused: boolean
     data?: { clid?: string } & Record<string, unknown>
@@ -46,6 +48,11 @@ export interface AnalyticsBridgeContract extends PlatformBridgeLike {
 
 export interface AnalyticsSender {
     send(eventType: string, data?: Record<string, unknown>): void
+}
+
+export interface InternalAnalytics extends AnalyticsSender {
+    // Sends the queued events right away with a beacon, e.g. while the page is closing.
+    flush(): void
 }
 
 export interface AnalyticsEvent {
@@ -66,6 +73,7 @@ export interface AnalyticsMeta {
     device_os: DeviceOs
     clid: string
     launch_source: LaunchSource | null
+    publish_state?: string
     public_token?: string
 }
 
@@ -73,4 +81,28 @@ export interface AnalyticsPayload {
     meta: AnalyticsMeta
     events: AnalyticsEvent[]
     custom_events?: AnalyticsEvent[]
+    errors?: AnalyticsErrorEvent[]
+}
+
+export type GameErrorType = typeof GAME_ERROR_TYPE[keyof typeof GAME_ERROR_TYPE]
+
+export interface GameError {
+    type: GameErrorType
+    message: string
+    stack: string
+    source: string
+    line: number
+    col: number
+    fingerprint: string
+}
+
+export interface CapturedGameError extends GameError {
+    // Local time in milliseconds of the first occurrence among the counted ones
+    timestamp: number
+    count: number
+}
+
+export interface AnalyticsErrorEvent extends GameError {
+    timestamp: string
+    count: number
 }

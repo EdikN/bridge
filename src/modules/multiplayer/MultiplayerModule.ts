@@ -24,6 +24,8 @@ import bridgeConfig from '../../lib/bridge-config'
 import logger from '../../lib/logger'
 import type { JsonObject, JsonValue } from '../../utils/json'
 import type MultiplayerRuntime from './transport/Runtime'
+import MultiplayerAnalytics from './MultiplayerAnalytics'
+import JoinRetryGuard from './JoinRetryGuard'
 import { MultiplayerError } from './transport/types'
 import type {
     MultiplayerRoom as RoomHandle,
@@ -43,9 +45,13 @@ import {
     MULTIPLAYER_UNSUPPORTED_PLATFORMS,
     RATE_LIMITED_ERROR,
     ROOM_ENDED_ERRORS,
+    ROOM_ENTER_METHOD,
     ROOM_LEAVE_REASON,
     ROOM_UUID_PATTERN,
+    SEAT_EXPIRED_ERROR,
+    SEAT_EXPIRED_LEAVE_REASON,
     type MultiplayerState,
+    type RoomEnterMethod,
     type RoomLeaveReason,
 } from './constants'
 import type {
@@ -167,6 +173,12 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         return roomId ? String(roomId).trim().toUpperCase() : null
     }
 
+    // Region of the next created or matched room and of getRooms(), e.g. 'eu'. Null until
+    // setRegion(), getRegions() or the first room call: then the backend picks the region.
+    get region(): string | null {
+        return this.#region
+    }
+
     // World of syncState without callbacks: the last one set with setSyncState() or received.
     get syncState(): MultiplayerProperties {
         return { ...this.#syncState }
@@ -175,6 +187,8 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
     #state: MultiplayerState = MULTIPLAYER_STATE.DISCONNECTED
 
     #runtime: Promise<MultiplayerRuntime> | null = null
+
+    #region: string | null = null
 
     #handle: RoomHandle | null = null
 
@@ -191,6 +205,9 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
 
     #closeReason: RoomLeaveReason | null = null
 
+    // Transport error that closed the room, for the analytics.
+    #closeError: string | null = null
+
     #outgoing: OutgoingMessage[] = []
 
     #sendTimer: ReturnType<typeof setTimeout> | undefined
@@ -202,10 +219,14 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
 
     #syncState: JsonObject = {}
 
+    #analytics = new MultiplayerAnalytics()
+
+    #joinRetryGuard = new JoinRetryGuard()
+
     // Resolves with the invite code. A hidden room (the default) is for friends:
     // only players the code was shared with can join.
     async createRoom<T extends object = object>(options: CreateRoomOptions<T> = {}): Promise<string> {
-        await this.#enterRoom((runtime) => runtime.createRoom({
+        await this.#enterRoom(ROOM_ENTER_METHOD.CREATE, (runtime) => runtime.createRoom({
             player: this.#getPlayer(options),
             maxPlayers: this.#getMaxPlayers(options.maxPlayers),
             isOpen: options.isOpen ?? true,
@@ -222,21 +243,32 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         const code = id.toUpperCase()
         const player = this.#getPlayer(options)
 
+        let enter: (runtime: MultiplayerRuntime) => Promise<RoomHandle>
+        let key: string
         if (INVITE_CODE_PATTERN.test(code)) {
-            await this.#enterRoom((runtime) => runtime.joinRoom({ code, player }), options.syncState)
+            key = code
+            enter = (runtime) => runtime.joinRoom({ code, player })
         } else if (ROOM_UUID_PATTERN.test(id)) {
-            await this.#enterRoom((runtime) => runtime.joinRoom({
-                roomId: id.toLowerCase(), player,
-            }), options.syncState)
+            key = id.toLowerCase()
+            enter = (runtime) => runtime.joinRoom({ roomId: key, player })
         } else {
             throw new BridgeError(ERROR_CODE.MULTIPLAYER_ROOM_NOT_FOUND)
         }
+
+        this.#joinRetryGuard.check(key)
+        try {
+            await this.#enterRoom(ROOM_ENTER_METHOD.JOIN, enter, options.syncState)
+        } catch (error) {
+            this.#joinRetryGuard.failed(key, error)
+            throw error
+        }
+        this.#joinRetryGuard.succeeded()
     }
 
     // Quick match: enters an open public room of the same size and filter, the
     // fullest first, or creates one. Resolves with the invite code.
     async joinOrCreateRoom<T extends object = object>(options: JoinOrCreateRoomOptions<T> = {}): Promise<string> {
-        await this.#enterRoom((runtime) => runtime.joinOrCreateRoom({
+        await this.#enterRoom(ROOM_ENTER_METHOD.JOIN_OR_CREATE, (runtime) => runtime.joinOrCreateRoom({
             player: this.#getPlayer(options),
             maxPlayers: this.#getMaxPlayers(options.maxPlayers),
             filter: options.filter ?? {},
@@ -252,12 +284,13 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         }
 
         try {
-            const runtime = await this.#loadRuntime()
+            const runtime = await this.#getRuntime()
             const { rooms } = await runtime.getRooms({
                 maxPlayers: options.maxPlayers,
                 filter: options.filter,
                 limit: options.limit ?? MULTIPLAYER_DEFAULTS.ROOM_LIST_LIMIT,
             })
+            this.#region ??= runtime.region ?? null
             return rooms
                 .filter((room) => room.isOpen && room.occupiedSeats < room.maxPlayers)
                 .map((room) => ({
@@ -271,6 +304,33 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         } catch (error) {
             throw this.#toBridgeError(error)
         }
+    }
+
+    // Region ids for a region picker; also sets region to the default one if it is still unknown.
+    async getRegions(): Promise<string[]> {
+        if (!this.isSupported) {
+            throw new BridgeError(ERROR_CODE.MULTIPLAYER_NOT_SUPPORTED)
+        }
+
+        try {
+            const runtime = await this.#getRuntime()
+            const { defaultRegion, regions } = await runtime.getRegions()
+            this.#region ??= runtime.region ?? defaultRegion ?? null
+            return regions.map((region) => region.id)
+        } catch (error) {
+            throw this.#toBridgeError(error)
+        }
+    }
+
+    // Region of the next created or matched room and of getRooms(). The current room stays
+    // where it is; joinRoom() by code always enters the region of the code.
+    setRegion(region: string): void {
+        if (typeof region !== 'string' || !region) {
+            logger.warn('[multiplayer] setRegion() needs a region id from getRegions()')
+            return
+        }
+
+        this.#region = region
     }
 
     // Asks the platform to share a link to the current room: whoever opens it
@@ -419,6 +479,7 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
     }
 
     async #enterRoom<T extends object>(
+        method: RoomEnterMethod,
         enter: (runtime: MultiplayerRuntime) => Promise<RoomHandle>,
         syncState?: MultiplayerSyncStateOption<T>,
     ): Promise<void> {
@@ -435,16 +496,20 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
 
         try {
             await this.#leaving
-            const runtime = await this.#loadRuntime()
+            const runtime = await this.#getRuntime()
             handle = await enter(runtime)
+            this.#region ??= runtime.region ?? null
             handle.syncState(this.#getSyncOptions(syncState))
             await this.#waitForHost(handle)
         } catch (error) {
             handle?.leave().catch(() => {})
             this.#setState(MULTIPLAYER_STATE.DISCONNECTED)
-            throw this.#toBridgeError(error)
+            const bridgeError = this.#toBridgeError(error)
+            this.#analytics.enterFailed(method, bridgeError)
+            throw bridgeError
         }
 
+        this.#analytics.enterCompleted(method, handle)
         this.#attach(handle)
     }
 
@@ -453,14 +518,16 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
     #waitForHost(handle: RoomHandle): Promise<void> {
         return new Promise((resolve, reject) => {
             let isDone = false
-            let unsubscribe: (() => void) | null = null
+            let unsubscribers: Array<() => void> = []
+            // Transport error that closed the room, for the reason of the failure.
+            let closeError: MultiplayerError | null = null
             const finish = (error?: BridgeError): void => {
                 if (isDone) {
                     return
                 }
                 isDone = true
                 clearTimeout(timer)
-                unsubscribe?.()
+                unsubscribers.forEach((unsubscribe) => unsubscribe())
                 if (error) {
                     reject(error)
                 } else {
@@ -469,15 +536,25 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
             }
             const timer = setTimeout(() => finish(), MULTIPLAYER_DEFAULTS.HOST_TIMEOUT)
 
-            unsubscribe = handle.onStateChange((state) => {
-                if (state.isReady) {
-                    finish()
-                } else if (state.connectionState === CONNECTION_STATE.DISCONNECTED) {
-                    finish(new BridgeError(ERROR_CODE.MULTIPLAYER_CONNECTION_FAILED))
-                }
-            })
+            unsubscribers = [
+                handle.onError((error) => {
+                    if (handle.connectionState === CONNECTION_STATE.DISCONNECTED) {
+                        closeError = error
+                    }
+                }),
+                handle.onStateChange((state) => {
+                    if (state.isReady) {
+                        finish()
+                    } else if (state.connectionState === CONNECTION_STATE.DISCONNECTED) {
+                        // The error with the cause, if any, follows this state: wait for it.
+                        queueMicrotask(() => finish(closeError
+                            ? this.#toBridgeError(closeError)
+                            : new BridgeError(ERROR_CODE.MULTIPLAYER_CONNECTION_FAILED)))
+                    }
+                }),
+            ]
             if (isDone) {
-                unsubscribe()
+                unsubscribers.forEach((unsubscribe) => unsubscribe())
             }
         })
     }
@@ -489,14 +566,17 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         this.#isHost = handle.isHost
         this.#roomSnapshot = this.room
         this.#closeReason = null
+        this.#closeError = null
         this.#isLaunchRoomUsed = true
 
         // Subscriptions report the current values right away: they match what is stored above.
         this.#unsubscribers = [
             handle.onMessage(({ type, data, from }) => {
+                this.#analytics.messageReceived()
                 eventBus.emit(EVENT_NAME.MULTIPLAYER_MESSAGE_RECEIVED, { type, data, from })
             }),
             handle.onPlayersChange((players) => this.#onPlayersChange(players)),
+            handle.onPing((roundTripMs) => this.#analytics.pingMeasured(roundTripMs)),
             handle.onRoomChange(() => this.#onRoomChange()),
             handle.onStateChange((state) => this.#onStateChange(state)),
             handle.onError((error) => this.#onError(error)),
@@ -511,6 +591,10 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
             return
         }
 
+        if (this.#state === MULTIPLAYER_STATE.RECONNECTING && reason !== ROOM_LEAVE_REASON.LEFT) {
+            this.#analytics.reconnectFailed(this.#closeError)
+        }
+        this.#analytics.roomLeft(this.#closeError === SEAT_EXPIRED_ERROR ? SEAT_EXPIRED_LEAVE_REASON : reason)
         this.#unsubscribers.forEach((unsubscribe) => unsubscribe())
         this.#unsubscribers = []
         this.#clearOutgoing()
@@ -539,6 +623,7 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
             }
         })
         previous.forEach((player) => eventBus.emit(EVENT_NAME.MULTIPLAYER_PLAYER_LEFT, this.#toPlayer(player)))
+        this.#analytics.playersChanged(players.length)
 
         this.#updateHost()
         this.#notifyRoomChanged()
@@ -559,6 +644,9 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         const handle = this.#handle
         switch (state.connectionState) {
             case CONNECTION_STATE.CONNECTED:
+                if (this.#state === MULTIPLAYER_STATE.RECONNECTING && handle) {
+                    this.#analytics.reconnectCompleted(handle)
+                }
                 this.#setState(MULTIPLAYER_STATE.CONNECTED)
                 break
             case CONNECTION_STATE.RECONNECTING:
@@ -579,6 +667,10 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
 
     #onError(error: MultiplayerError): void {
         logger.warn('[multiplayer]', error.code, error.message)
+        // The error that closed the room follows the disconnected state.
+        if (this.#handle?.connectionState === CONNECTION_STATE.DISCONNECTED) {
+            this.#closeError = error.code
+        }
         if (ROOM_ENDED_ERRORS.includes(error.code)) {
             this.#closeReason = ROOM_LEAVE_REASON.ROOM_CLOSED
         }
@@ -590,6 +682,15 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
         const { isHost } = this
         if (hostId === this.#hostId && isHost === this.#isHost) {
             return
+        }
+
+        if (hostId && hostId !== this.#hostId) {
+            this.#analytics.hostChanged()
+        }
+
+        // While reconnecting the role is only suspended: keep the last connected one.
+        if (this.#state === MULTIPLAYER_STATE.CONNECTED) {
+            this.#analytics.hostRoleChanged(isHost)
         }
 
         this.#hostId = hostId
@@ -617,6 +718,7 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
             const { type, data, to } = this.#outgoing[0]
             try {
                 this.#handle?.send(type, data, to)
+                this.#analytics.messageSent()
             } catch (error) {
                 if (error instanceof MultiplayerError && error.code === RATE_LIMITED_ERROR) {
                     this.#sendTimer = setTimeout(() => this.#sendOutgoing(), MULTIPLAYER_DEFAULTS.SEND_RETRY_DELAY)
@@ -657,6 +759,15 @@ class MultiplayerModule extends ModuleBase<MultiplayerBridgeContract> {
                 })
         }
         return this.#runtime
+    }
+
+    // The transport with the chosen region applied.
+    async #getRuntime(): Promise<MultiplayerRuntime> {
+        const runtime = await this.#loadRuntime()
+        if (this.#region) {
+            runtime.setRegion(this.#region)
+        }
+        return runtime
     }
 
     #getHeaders(): Record<string, string> {

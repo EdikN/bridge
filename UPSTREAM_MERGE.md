@@ -1,7 +1,15 @@
 # Upgrading Over Upstream (Merge Skill)
 
-> **Status:** synced with upstream **v2.4.0** on 2026-11-05 (previous sync: v2.3.1 on 2026-10-08).
+> **Status:** synced with upstream **v2.4.4** on 2026-12-01 (previous sync: v2.4.0 on 2026-11-05).
 > The codebase is now TypeScript; all custom features below live in `.ts` files.
+>
+> What came in with v2.4.1–v2.4.4: Poki (init keeps going when `PokiSDK.init()` rejects, loading
+> progress via `gameLoadingProgress`, custom `measure` events), Facebook SDK 8 (auto prompts,
+> tournaments instead of globalLeaderboards), YouTube without the Page Visibility API, Playgama
+> `publish_state` in analytics meta, multiplayer (region selection `getRegions()`/`setRegion()`,
+> `JoinRetryGuard` backoff, analytics with median ping), analytics error tracking (`ErrorTracker`,
+> keepalive/beacon payload trimmed to 64 KB), `safeArea` caching in `DeviceModule`, and the storage
+> rework: throttled cloud writes with a pending journal, cloud wins after player authorization.
 
 When updating the bridge library from the official upstream (`Playgama/bridge`), strictly adhere to the following steps to preserve our custom features:
 
@@ -49,11 +57,28 @@ And `src/modules/platform/constants.ts` retains `OK_VK`, `GAME_MONETIZE`, `ANDRO
 `__INCLUDE_GAME_MONETIZE__` / `__INCLUDE_ANDROID__` / `__INCLUDE_GAMESWEB__` / `__INCLUDE_PIKABU_GAMES__` flags and the `window.GWHost` type.
 
 ### Other fork points
+- **Storage module (`src/modules/storage/`)** — upstream rewrote it in v2.4.2 (throttled cloud
+  writes `FlushScheduler` + `PendingJournal`, the cloud wins when the player changes) and v2.4.4
+  left it as is. Take upstream's `StorageModule.ts` wholesale and re-apply the fork's one rule:
+  **every** local read/write/remove goes through `#localKey(key)` so a platform with
+  `localStorageKeyPrefix` (GamesWeb, shared origin) never reads, migrates or deletes another
+  game's keys. The journal key is prefixed too (`PendingJournal` takes a `() => key` provider) —
+  otherwise game A's unsent changes would be pushed to game B's cloud for the same player.
+  Fork-only pieces that must stay: `localStorageKeyPrefix` + `notifyLocalDataChanged` in
+  `types.ts`. Any test that asserts an *immediate* cloud write must `await storage.flush()`
+  first — writes now leave at most once per `STORAGE_FLUSH_INTERVAL_MS`, on page hide/close, or
+  on `flush()` (`gamesWebPlatformBridge.spec.ts`, `pikabuGamesPlatformBridge.spec.ts`).
+
 - **Analytics module (`src/modules/analytics/`)** — two platform channels since v2.4.0:
   the fork's `sendPlatformAnalyticsEvent` + `setPlatformAnalyticsUserProperties`
   (Android AppMetrica, always on — not gated by `sendAnalyticsEvents`) and upstream's
   `sendAnalyticsEvent` (e.g. Y8, gated on the config switch). Keep both call sites
-  and both contract entries in `types.ts`.
+  and both contract entries in `types.ts`. Upstream's `ErrorTracker` (v2.4.4) is configured from
+  `AnalyticsModule.initialize()` and is independent of the fork channels.
+
+- **Device module (`src/modules/device/DeviceModule.ts`)** — upstream caches `safeArea` per
+  viewport/orientation in `#safeArea`/`#safeAreaKey`; keep the fork's `isVibrationSupported`
+  getter alongside it (getters first, then the private caching fields).
 
 - `src/modules/advertisement/constants.ts` — `DEFAULT_MINIMUM_DELAY_BETWEEN_INTERSTITIAL = 80` (upstream: 60). Upstream's ad-frequency tests (`tests/src/platform-bridges/playgamaAdFrequency.spec.ts`) must stay value-agnostic: advance `DEFAULT_MINIMUM_DELAY_BETWEEN_INTERSTITIAL * 1000`, not a hardcoded `60_000`.
 - `src/lib/bridge-config/BridgeConfig.ts` — top-level `<platformId>` config fallback + `ok-vk` merge for OK
