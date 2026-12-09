@@ -53,6 +53,7 @@ export const LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS: readonly PlatformId[] = [
     PLATFORM_ID.GAMESWEB,
     PLATFORM_ID.PIKABU_GAMES,
     PLATFORM_ID.ANDROID,
+    PLATFORM_ID.QA_TOOL,
 ]
 
 // full: icon + "BRIDGE" + "playgama", medium: icon + "BRIDGE", short: icon only.

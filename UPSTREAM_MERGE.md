@@ -32,7 +32,8 @@ reaches the platform SDK only after `LoadingScreen.complete()` (100%, finale, fa
 `Promise<void>` like the stock views (resolves once the overlay is removed) — `complete()`
 awaits it before `game_ready` goes out. Fork additions in `constants.ts`:
 `LOADING_SCREEN_TYPE.COOKIE` and `LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS`
-(`yandex`, `vk`, `ok`, `gamesweb`, `pikabu_games`, `android`) — `PlaygamaBridge.ts`
+(`yandex`, `vk`, `ok`, `gamesweb`, `pikabu_games`, `android`, `qa_tool` — the QA tool
+shows the studio splash so portal runs can be QAed as they ship) — `PlaygamaBridge.ts`
 resolves an unset `loadingScreenType` to `COOKIE` on those platforms, else upstream's
 `playgama` (which Yandex/Y8 swap for `logo` — the branding restriction does not apply to
 the fork's splash, it carries no "playgama" lettering). On conflict, take upstream's

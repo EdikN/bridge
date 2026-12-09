@@ -58,7 +58,7 @@ describe('LoadingScreen', () => {
         expect(document.getElementById('cookie-splash')).toBeNull()
     })
 
-    test('upstream legacy default without options is the logo, not the cookie', () => {
+    test('upstream default without options is the stock playgama loader, not the cookie', () => {
         new LoadingScreen().show()
         expect(document.getElementById('loading-overlay')).not.toBeNull()
         expect(document.getElementById('cookie-splash')).toBeNull()
@@ -66,7 +66,7 @@ describe('LoadingScreen', () => {
 
     test('cookie default platforms cover the studio portals', () => {
         expect(LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS.join(',')).toBe(
-            ['yandex', 'vk', 'ok', 'gamesweb', 'pikabu_games', 'android'].join(','),
+            ['yandex', 'vk', 'ok', 'gamesweb', 'pikabu_games', 'android', 'qa_tool'].join(','),
         )
     })
 })
