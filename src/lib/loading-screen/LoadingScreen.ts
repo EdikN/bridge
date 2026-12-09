@@ -15,13 +15,13 @@
  * along with Playgama Bridge. If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Fork note: upstream built the loading screen around the stock SVG logo and
-// the new ring view, but the default type resolves the fork's cookie splash
-// first (PlaygamaBridge + constants LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS).
+// Fork note: upstream built the loading screen around the playgama/logo/ring
+// views, but the default type resolves the fork's cookie splash first
+// (PlaygamaBridge + constants LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS).
 // The class keeps upstream's public API (show / setProgress with fallback
-// semantics / setHideGate — the loading-sound gate) so PlaygamaBridge is
-// unchanged; on every conflict with upstream only the CookieSplashView import
-// and the cookie branch in show() must stay fork-specific.
+// semantics / complete / setHideGate — the loading-sound gate) so PlaygamaBridge
+// is unchanged; on every conflict with upstream only the CookieSplashView import
+// and the cookie branch in #createView() must stay fork-specific.
 
 import {
     LOADING_SCREEN_TYPE,
@@ -34,6 +34,7 @@ import {
 import type { LoadingScreenView } from './types'
 import LogoLoadingView from './LogoLoadingView'
 import RingLoadingView from './RingLoadingView'
+import PlaygamaLoadingView from './PlaygamaLoadingView'
 import CookieSplashView from './CookieSplashView'
 
 export interface LoadingScreenOptions {
@@ -51,28 +52,21 @@ class LoadingScreen {
 
     #hideGate: Promise<unknown> | null = null
 
+    // Settles once the view is gone after reaching 100%.
+    #hidden: Promise<void> = Promise.resolve()
+
     // Delays hiding the screen until the given promise settles. Used to keep the
-    // loader at 100% while the branded loading sound is still playing.
+    // logo at 100% while the branded loading sound is still playing.
     setHideGate(gate: Promise<unknown>): void {
         this.#hideGate = gate
     }
 
-    // The options mirror upstream's; the fork only adds COOKIE, whose visual
-    // lives in CookieSplashView. logo/showLoadingText still only affect logo.
     show({
-        type = LOADING_SCREEN_TYPE.LOGO,
+        type = LOADING_SCREEN_TYPE.PLAYGAMA,
         logo = LOADING_LOGO_TYPE.FULL,
         showLoadingText = false,
     }: LoadingScreenOptions = {}): void {
-        const preset = LOADING_SCREEN_LOGO_PRESETS[logo] ?? LOADING_SCREEN_LOGO_PRESETS[LOADING_LOGO_TYPE.FULL]
-
-        if (type === LOADING_SCREEN_TYPE.RING) {
-            this.#view = new RingLoadingView()
-        } else if (type === LOADING_SCREEN_TYPE.COOKIE) {
-            this.#view = new CookieSplashView()
-        } else {
-            this.#view = new LogoLoadingView(preset, showLoadingText)
-        }
+        this.#view = this.#createView(type, logo, showLoadingText)
         this.#view.show()
     }
 
@@ -88,21 +82,44 @@ class LoadingScreen {
         this.#currentProgress = percent
 
         const progress = Math.max(0, Math.min(100, percent))
-
         const view = this.#view
         view.setProgress(progress)
 
         if (progress === 100) {
             this.#completed = true
+            this.#hidden = this.#waitForHideGate().then(() => view.hide())
+        }
+    }
 
-            if (this.#hideGate) {
-                const timeout = new Promise((resolve) => {
-                    setTimeout(resolve, LOADING_SCREEN_HIDE_GATE_TIMEOUT)
-                })
-                Promise.race([this.#hideGate.catch(() => {}), timeout]).then(() => view.hide())
-            } else {
-                view.hide()
+    // Sends the screen to 100% and resolves once it is gone, at once when nothing is shown.
+    complete(): Promise<void> {
+        this.setProgress(100)
+        return this.#hidden
+    }
+
+    #waitForHideGate(): Promise<unknown> {
+        if (!this.#hideGate) {
+            return Promise.resolve()
+        }
+
+        const timeout = new Promise((resolve) => {
+            setTimeout(resolve, LOADING_SCREEN_HIDE_GATE_TIMEOUT)
+        })
+        return Promise.race([this.#hideGate.catch(() => {}), timeout])
+    }
+
+    #createView(type: LoadingScreenType, logo: LoadingLogoType, showLoadingText: boolean): LoadingScreenView {
+        switch (type) {
+            case LOADING_SCREEN_TYPE.RING:
+                return new RingLoadingView()
+            case LOADING_SCREEN_TYPE.LOGO: {
+                const preset = LOADING_SCREEN_LOGO_PRESETS[logo] ?? LOADING_SCREEN_LOGO_PRESETS[LOADING_LOGO_TYPE.FULL]
+                return new LogoLoadingView(preset, showLoadingText)
             }
+            case LOADING_SCREEN_TYPE.COOKIE:
+                return new CookieSplashView()
+            default:
+                return new PlaygamaLoadingView()
         }
     }
 }

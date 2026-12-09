@@ -38,7 +38,7 @@ import {
 import { applyEventBusMixin } from './lib/EventBus'
 import Deferred from './lib/Deferred'
 import {
-    LoadingScreen,
+    loadingScreen,
     LOADING_SCREEN_TYPE,
     LOADING_LOGO_TYPE,
     LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS,
@@ -200,8 +200,6 @@ class PlaygamaBridge {
 
     #modules: Record<string, unknown> = {}
 
-    #loadingScreen: LoadingScreen | null = null
-
     #loadingSound: LoadingSound | null = null
 
     // Whether the game reports its own loading progress; then the fallback 100 is not sent.
@@ -325,7 +323,7 @@ class PlaygamaBridge {
                 })
                 .finally(() => {
                     setTimeout(() => {
-                        this.#loadingScreen?.setProgress(100, true)
+                        loadingScreen.setProgress(100, true)
                         if (!this.#isGameLoadingProgressReported) {
                             this.#platformBridge?.setLoadingProgress(100)
                         }
@@ -338,7 +336,7 @@ class PlaygamaBridge {
 
     setGameLoadingProgress(percent: number): void {
         this.#isGameLoadingProgressReported = true
-        this.#loadingScreen?.setProgress(percent)
+        loadingScreen.setProgress(percent)
         this.#platformBridge?.setLoadingProgress(percent)
     }
 
@@ -352,23 +350,26 @@ class PlaygamaBridge {
     #setupLoadingVisuals(bridge: PlatformBridgeBase): void {
         const options = bridgeConfig.getValues()
 
+        const isBrandingRestricted = bridge.platformId === PLATFORM_ID.YANDEX
+            || bridge.platformId === PLATFORM_ID.Y8
+
         // disableLoadingLogo and showFullLoadingLogo are legacy options, used only
         // when the new ones are not set. Fork: when the game picks nothing, the
-        // studio's portals get the cookie splash, the rest keep upstream's logo.
-        let type = options.loadingScreenType
-        if (type === undefined) {
-            if (options.disableLoadingLogo) {
-                type = LOADING_SCREEN_TYPE.NONE
-            } else if (LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS.includes(bridge.platformId)) {
-                type = LOADING_SCREEN_TYPE.COOKIE
-            } else {
-                type = LOADING_SCREEN_TYPE.LOGO
-            }
-        }
+        // studio's portals get the cookie splash, the rest keep upstream's playgama
+        // loader (the branding swap below does not apply to the fork's splash: it
+        // carries no "playgama" lettering).
+        const defaultType = LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS.includes(bridge.platformId)
+            ? LOADING_SCREEN_TYPE.COOKIE
+            : LOADING_SCREEN_TYPE.PLAYGAMA
+        const configType = options.loadingScreenType
+            ?? (options.disableLoadingLogo ? LOADING_SCREEN_TYPE.NONE : defaultType)
+        // The Playgama loader is the "playgama" lettering itself, so the platforms
+        // that restrict third-party branding get the logo loader instead.
+        const type = isBrandingRestricted && configType === LOADING_SCREEN_TYPE.PLAYGAMA
+            ? LOADING_SCREEN_TYPE.LOGO
+            : configType
 
         if (type !== LOADING_SCREEN_TYPE.NONE) {
-            const isBrandingRestricted = bridge.platformId === PLATFORM_ID.YANDEX
-                || bridge.platformId === PLATFORM_ID.Y8
             const configLogo = options.loadingLogoType
                 ?? (options.showFullLoadingLogo === false ? LOADING_LOGO_TYPE.MEDIUM : LOADING_LOGO_TYPE.FULL)
             // No "playgama" lettering where the platform restricts third-party branding.
@@ -377,12 +378,11 @@ class PlaygamaBridge {
                 : configLogo
             const showLoadingText = bridge.platformId === PLATFORM_ID.XIAOMI
                 || options.showLoadingText === true
-            this.#loadingScreen = new LoadingScreen()
-            this.#loadingScreen.show({ type, logo, showLoadingText })
+            loadingScreen.show({ type, logo, showLoadingText })
 
             if (options.loadingSound?.url) {
                 this.#loadingSound = new LoadingSound(options.loadingSound)
-                this.#loadingScreen.setHideGate(this.#loadingSound.finished)
+                loadingScreen.setHideGate(this.#loadingSound.finished)
             }
         }
 

@@ -1,15 +1,16 @@
 # Upgrading Over Upstream (Merge Skill)
 
-> **Status:** synced with upstream **v2.4.4** on 2026-12-01 (previous sync: v2.4.0 on 2026-11-05).
+> **Status:** synced with upstream **v2.5.1** on 2026-12-09 (previous sync: v2.4.4 on 2026-12-01).
 > The codebase is now TypeScript; all custom features below live in `.ts` files.
 >
-> What came in with v2.4.1–v2.4.4: Poki (init keeps going when `PokiSDK.init()` rejects, loading
-> progress via `gameLoadingProgress`, custom `measure` events), Facebook SDK 8 (auto prompts,
-> tournaments instead of globalLeaderboards), YouTube without the Page Visibility API, Playgama
-> `publish_state` in analytics meta, multiplayer (region selection `getRegions()`/`setRegion()`,
-> `JoinRetryGuard` backoff, analytics with median ping), analytics error tracking (`ErrorTracker`,
-> keepalive/beacon payload trimmed to 64 KB), `safeArea` caching in `DeviceModule`, and the storage
-> rework: throttled cloud writes with a pending journal, cloud wins after player authorization.
+> What came in with v2.5.0–v2.5.1: the Playgama loader (type `playgama`, the new upstream
+> default; Yandex/Y8 swap it for the logo loader — branding restriction), `game_ready` now
+> finishes the loading screen first (`LoadingScreen.complete()`, messages sent meanwhile
+> follow it in order), multiplayer room launch from the `multiplayer_room` URL param,
+> leaderboards entries by period (`getEntries(id, { period })`, `LEADERBOARD_PERIOD`),
+> analytics `game_id` from the iframe host on Crazy Games and Yandex, ErrorTracker noise
+> filtering, standalone platform custom analytics events, init rejection when a platform
+> SDK script fails to load, and dependency vulnerability fixes.
 
 When updating the bridge library from the official upstream (`Playgama/bridge`), strictly adhere to the following steps to preserve our custom features:
 
@@ -22,17 +23,23 @@ git merge upstream/main --no-ff
 ## 2. Conflict Resolution Rules
 
 ### Loading screen (`src/lib/loading-screen/`)
-Since v2.4.0 upstream split the loading screen into views, and the fork rides on it:
-`LoadingScreen.ts` is upstream-identical (controller: progress, fallback, hide gate)
-**except** `show()` also maps the fork's `COOKIE` type to `CookieSplashView.ts`
-(`logo`/`ring` render the stock upstream views). Fork additions in `constants.ts`:
+Since v2.4.0 upstream split the loading screen into views; since v2.5.0 it also exposes the
+`loadingScreen` singleton (index.ts) and a new default type `playgama`, and `game_ready`
+reaches the platform SDK only after `LoadingScreen.complete()` (100%, finale, fade-out).
+`LoadingScreen.ts` is upstream-identical (controller: progress, fallback, hide gate, complete)
+**except** `#createView()` also maps the fork's `COOKIE` type to `CookieSplashView.ts`
+(`logo`/`ring`/`playgama` render the stock upstream views). `CookieSplashView.hide()` returns
+`Promise<void>` like the stock views (resolves once the overlay is removed) — `complete()`
+awaits it before `game_ready` goes out. Fork additions in `constants.ts`:
 `LOADING_SCREEN_TYPE.COOKIE` and `LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS`
 (`yandex`, `vk`, `ok`, `gamesweb`, `pikabu_games`, `android`) — `PlaygamaBridge.ts`
 resolves an unset `loadingScreenType` to `COOKIE` on those platforms, else upstream's
-`logo`/legacy `none`. On conflict, take upstream's version of `LoadingScreen.ts`
-wholesale and redo only the cookie branch; keep the two fork exports in
-`constants.ts`. When upstream adds a method to its LoadingScreen/Views, apply it
-here too: `PlaygamaBridge.ts` calls it unconditionally.
+`playgama` (which Yandex/Y8 swap for `logo` — the branding restriction does not apply to
+the fork's splash, it carries no "playgama" lettering). On conflict, take upstream's
+version of `LoadingScreen.ts` wholesale and redo only the cookie branch in `#createView()`;
+keep the two fork exports in `constants.ts`. When upstream adds a method to its
+LoadingScreen/Views, apply it here too: `PlaygamaBridge.ts`/`PlatformModule.ts` call it
+unconditionally.
 
 ### Custom Platforms
 Never remove or overwrite our exclusive integrations:

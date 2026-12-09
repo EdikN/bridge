@@ -73,14 +73,21 @@ export default class CookieSplashView implements LoadingScreenView {
         }
     }
 
-    hide(): void {
+    hide(): Promise<void> {
         const loadingOverlay = document.getElementById(OVERLAY_ID)
-        if (loadingOverlay) {
+        if (!loadingOverlay) {
+            return Promise.resolve()
+        }
+
+        return new Promise((resolve) => {
             setTimeout(() => {
                 loadingOverlay.style.opacity = '0'
-                setTimeout(() => loadingOverlay.remove(), 850)
+                setTimeout(() => {
+                    loadingOverlay.remove()
+                    resolve()
+                }, 850)
             }, 500)
-        }
+        })
     }
 
     #injectStyles(): void {
