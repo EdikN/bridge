@@ -44,7 +44,7 @@ import {
 import { LEADERBOARD_TYPE, type LeaderboardType } from '../modules/leaderboards/constants'
 import type { NormalizedAchievement } from '../modules/achievements/types'
 import type { ScheduledNotification } from '../modules/notifications/types'
-import type { MultiplayerRoomInvite, MultiplayerRoomStatus } from '../modules/multiplayer/types'
+import type { MultiplayerRoomInvite, MultiplayerRoomLink, MultiplayerRoomStatus } from '../modules/multiplayer/types'
 import { LAUNCH_ROOM_QUERY_PARAM } from '../modules/multiplayer/constants'
 import { internalAnalytics } from '../modules/analytics'
 import {
@@ -142,6 +142,10 @@ class PlatformBridgeBase {
         return false
     }
 
+    get isMultiplayerRoomInviteLinkSupported(): boolean {
+        return false
+    }
+
     // Room code from the invite link the game was opened with.
     get multiplayerLaunchRoomId(): string | null {
         return new URL(window.location.href).searchParams.get(LAUNCH_ROOM_QUERY_PARAM) || null
@@ -170,6 +174,10 @@ class PlatformBridgeBase {
 
     get playerExtra(): Record<string, unknown> {
         return this._playerExtra
+    }
+
+    get isPlayerEditProfileSupported(): boolean {
+        return false
     }
 
     // storage
@@ -433,6 +441,11 @@ class PlatformBridgeBase {
         return Promise.resolve([])
     }
 
+    // player
+    editPlayerProfile(): Promise<unknown> {
+        return Promise.reject()
+    }
+
     // cloud storage — each platform that supports it implements these three methods itself
     getDataFromStorage(_keys: string[]): Promise<Record<string, unknown>> {
         return Promise.reject(new BridgeError(ERROR_CODE.STORAGE_NOT_SUPPORTED))
@@ -591,6 +604,10 @@ class PlatformBridgeBase {
 
     // multiplayer
     multiplayerInviteToRoom(_invite: MultiplayerRoomInvite): Promise<unknown> {
+        return Promise.reject()
+    }
+
+    getMultiplayerRoomInviteLink(_room: MultiplayerRoomLink): Promise<string> {
         return Promise.reject()
     }
 

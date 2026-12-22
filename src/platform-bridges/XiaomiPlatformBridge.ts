@@ -17,7 +17,7 @@
 
 import PlatformBridgeBase from './PlatformBridgeBase'
 import logger from '../lib/logger'
-import { ACTION_NAME, ERROR } from '../constants'
+import { ACTION_NAME } from '../constants'
 import {
     PLATFORM_ID,
     PLATFORM_MESSAGE,
@@ -45,6 +45,10 @@ declare global {
 
 type ShowAdFn = (options: AnyRecord) => unknown
 
+// Fork: the game must start and stay playable when AdSense is unreachable
+export const XIAOMI_AD_SCRIPT_TIMEOUT_MS = 5000
+export const XIAOMI_BANNER_FILL_TIMEOUT_MS = 10000
+
 class XiaomiPlatformBridge extends PlatformBridgeBase {
     // platform
     get platformId(): PlatformId {
@@ -69,9 +73,20 @@ class XiaomiPlatformBridge extends PlatformBridgeBase {
         return false
     }
 
+    // Fork: the banner stays in the loading state until AdSense answers, hide() cancels it
+    get isBannerLoadingCancellable(): boolean {
+        return true
+    }
+
     #showAd: ShowAdFn | null = null
 
-    #bannerContainer: HTMLDivElement | null = null
+    #isAdsUnavailable = false
+
+    #bannerContainer: HTMLElement | null = null
+
+    #bannerObserver: MutationObserver | null = null
+
+    #bannerTimer: ReturnType<typeof setTimeout> | null = null
 
     initialize(): Promise<unknown> {
         if (this._isInitialized) {
@@ -89,27 +104,7 @@ class XiaomiPlatformBridge extends PlatformBridgeBase {
         let promiseDecorator = this._getPromiseDecorator(ACTION_NAME.INITIALIZE)
         if (!promiseDecorator) {
             promiseDecorator = this._createPromiseDecorator(ACTION_NAME.INITIALIZE)
-
-            if (
-                !this._options?.adSenseId
-            ) {
-                this._rejectPromiseDecorator(
-                    ACTION_NAME.INITIALIZE,
-                    ERROR.GAME_PARAMS_NOT_FOUND,
-                )
-            } else {
-                addAdsByGoogle({
-                    adSenseId: this._options.adSenseId as string,
-                    testMode: !!this._options.testMode,
-                }).then((showAd) => {
-                    this.#showAd = showAd as ShowAdFn
-                }).catch(() => {
-                    // The game starts without ads when the AdSense script fails to load
-                }).finally(() => {
-                    this._isInitialized = true
-                    this._resolvePromiseDecorator(ACTION_NAME.INITIALIZE)
-                })
-            }
+            this.#loadAds()
         }
 
         return promiseDecorator.promise
@@ -141,18 +136,55 @@ class XiaomiPlatformBridge extends PlatformBridgeBase {
             return
         }
 
-        this.#bannerContainer = createAdvertisementBannerContainer(position as never)
+        if (this.#isAdsUnavailable || !this._options?.adSenseId) {
+            this._setBannerState(BANNER_STATE.FAILED)
+            return
+        }
+
+        // The engine may have prepared the container with its own geometry
+        const container = document.getElementById(BANNER_CONTAINER_ID)
+            ?? createAdvertisementBannerContainer(position as never)
+        this.#bannerContainer = container
+
+        // An empty ad block must not catch the game's touches
+        container.style.display = 'block'
+        container.style.visibility = 'hidden'
+        container.style.pointerEvents = 'none'
 
         const ins = this.#createIns(placement as string)
-        this.#bannerContainer.appendChild(ins)
+        container.appendChild(ins)
 
-        this._setBannerState(BANNER_STATE.SHOWN)
+        const fail = () => {
+            this.#removeBanner()
+            this._setBannerState(BANNER_STATE.FAILED)
+        }
+
+        this.#bannerObserver = new MutationObserver(() => {
+            const status = ins.getAttribute('data-ad-status')
+            if (status === 'filled') {
+                this.#stopWatchingBanner()
+                container.style.visibility = ''
+                container.style.pointerEvents = ''
+                this._setBannerState(BANNER_STATE.SHOWN)
+            } else if (status === 'unfilled') {
+                fail()
+            }
+        })
+        this.#bannerObserver.observe(ins, { attributes: true, attributeFilter: ['data-ad-status'] })
+        this.#bannerTimer = setTimeout(fail, XIAOMI_BANNER_FILL_TIMEOUT_MS)
+
+        try {
+            const queue = (window.adsbygoogle ?? []) as unknown[]
+            window.adsbygoogle = queue as typeof window.adsbygoogle
+            queue.push({})
+        } catch (e) {
+            logger.error('Xiaomi error:', e)
+            fail()
+        }
     }
 
     hideBanner(): void {
-        this.#bannerContainer?.remove()
-        this.#bannerContainer = null
-
+        this.#removeBanner()
         this._setBannerState(BANNER_STATE.HIDDEN)
     }
 
@@ -209,15 +241,67 @@ class XiaomiPlatformBridge extends PlatformBridgeBase {
         })
     }
 
+    // Fork: initialization never rejects and waits for the AdSense script only for a while.
+    // A script that loads later still enables the ads.
+    #loadAds(): void {
+        let timer: ReturnType<typeof setTimeout> | null = null
+        let isDone = false
+        const finish = () => {
+            if (isDone) {
+                return
+            }
+
+            isDone = true
+            if (timer) {
+                clearTimeout(timer)
+            }
+            this._isInitialized = true
+            this._resolvePromiseDecorator(ACTION_NAME.INITIALIZE)
+        }
+
+        if (!this._options?.adSenseId) {
+            this.#isAdsUnavailable = true
+            finish()
+            return
+        }
+
+        timer = setTimeout(finish, XIAOMI_AD_SCRIPT_TIMEOUT_MS)
+        addAdsByGoogle({
+            adSenseId: this._options.adSenseId as string,
+            testMode: !!this._options.testMode,
+        }).then((showAd) => {
+            this.#showAd = showAd as ShowAdFn
+        }).catch(() => {
+            this.#isAdsUnavailable = true
+        }).finally(finish)
+    }
+
+    #stopWatchingBanner(): void {
+        this.#bannerObserver?.disconnect()
+        this.#bannerObserver = null
+
+        if (this.#bannerTimer) {
+            clearTimeout(this.#bannerTimer)
+            this.#bannerTimer = null
+        }
+    }
+
+    #removeBanner(): void {
+        this.#stopWatchingBanner()
+        this.#bannerContainer?.remove()
+        this.#bannerContainer = null
+    }
+
     #createIns(placementId: string): HTMLElement {
         const ins = document.createElement('ins')
         ins.style.display = 'block'
+        // Fixed-size unit: the ad never grows past the banner container over the game
+        ins.style.width = '100%'
+        ins.style.height = '100%'
         ins.classList.add('adsbygoogle')
         ins.setAttribute('data-ad-client', this._options.adSenseId as string)
         ins.setAttribute('data-ad-slot', placementId)
-        ins.setAttribute('data-ad-format', 'auto')
         ins.setAttribute('data-container-id', BANNER_CONTAINER_ID)
-        ins.setAttribute('data-full-width-responsive', 'true')
 
         if (this._options.testMode) {
             ins.setAttribute('data-adtest', 'on')

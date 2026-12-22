@@ -15,19 +15,12 @@
  * along with Playgama Bridge. If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Fork note: upstream built the loading screen around the playgama/logo/ring
-// views, but the default type resolves the fork's cookie splash first
-// (PlaygamaBridge + constants LOADING_SCREEN_COOKIE_DEFAULT_PLATFORMS).
-// The class keeps upstream's public API (show / setProgress with fallback
-// semantics / complete / setHideGate — the loading-sound gate) so PlaygamaBridge
-// is unchanged; on every conflict with upstream only the CookieSplashView import
-// and the cookie branch in #createView() must stay fork-specific.
-
 import {
     LOADING_SCREEN_TYPE,
     LOADING_LOGO_TYPE,
     LOADING_SCREEN_LOGO_PRESETS,
     LOADING_SCREEN_HIDE_GATE_TIMEOUT,
+    LOADING_SCREEN_GAME_READY_TIMEOUT,
     type LoadingScreenType,
     type LoadingLogoType,
 } from './constants'
@@ -36,6 +29,9 @@ import LogoLoadingView from './LogoLoadingView'
 import RingLoadingView from './RingLoadingView'
 import PlaygamaLoadingView from './PlaygamaLoadingView'
 import CookieSplashView from './CookieSplashView'
+import XmasLoadingView from './XmasLoadingView'
+import waitForSmoothFrames from './waitForSmoothFrames'
+import Deferred from '../Deferred'
 
 export interface LoadingScreenOptions {
     type?: LoadingScreenType
@@ -51,6 +47,8 @@ class LoadingScreen {
     #completed = false
 
     #hideGate: Promise<unknown> | null = null
+
+    #gameReady = new Deferred<void>()
 
     // Settles once the view is gone after reaching 100%.
     #hidden: Promise<void> = Promise.resolve()
@@ -83,18 +81,36 @@ class LoadingScreen {
 
         const progress = Math.max(0, Math.min(100, percent))
         const view = this.#view
-        view.setProgress(progress)
 
-        if (progress === 100) {
-            this.#completed = true
-            this.#hidden = this.#waitForHideGate().then(() => view.hide())
+        if (progress < 100) {
+            view.setProgress(progress)
+            return
         }
+
+        // 100%: the last sweep, then a hold until the game is ready, then the finale.
+        // Both animations wait for smooth frames, so the game's heavy first frames don't swallow them.
+        this.#completed = true
+        const canHide = Promise.all([this.#waitForGameReady(), this.#waitForHideGate()])
+        this.#hidden = waitForSmoothFrames()
+            .then(() => view.setProgress(100))
+            .then(() => canHide)
+            .then(() => waitForSmoothFrames())
+            .then(() => view.hide())
     }
 
-    // Sends the screen to 100% and resolves once it is gone, at once when nothing is shown.
+    // The game is ready: sends the screen to 100% if it is not there yet, and resolves
+    // once the screen is gone, at once when nothing is shown.
     complete(): Promise<void> {
+        this.#gameReady.resolve()
         this.setProgress(100)
         return this.#hidden
+    }
+
+    #waitForGameReady(): Promise<unknown> {
+        const timeout = new Promise((resolve) => {
+            setTimeout(resolve, LOADING_SCREEN_GAME_READY_TIMEOUT)
+        })
+        return Promise.race([this.#gameReady.promise, timeout])
     }
 
     #waitForHideGate(): Promise<unknown> {
@@ -118,6 +134,8 @@ class LoadingScreen {
             }
             case LOADING_SCREEN_TYPE.COOKIE:
                 return new CookieSplashView()
+            case LOADING_SCREEN_TYPE.XMAS:
+                return new XmasLoadingView()
             default:
                 return new PlaygamaLoadingView()
         }

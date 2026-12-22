@@ -80,6 +80,7 @@ export interface AdvertisementBridgeContract extends PlatformBridgeLike {
     platformId: PlatformId
     options: AdvertisementBridgeOptions
     isBannerSupported: boolean
+    isBannerLoadingCancellable?: boolean
     isAdvancedBannersSupported: boolean
     isInterstitialSupported: boolean
     isRewardedSupported: boolean

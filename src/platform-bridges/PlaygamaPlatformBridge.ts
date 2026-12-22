@@ -80,6 +80,12 @@ interface PlaygamaRoomInvite extends AnyRecord {
     type: string
 }
 
+// Room the portal builds a share link for.
+interface PlaygamaRoomLink {
+    roomId: string
+    type: string
+}
+
 // The room the player is in, reported to the portal on every change.
 interface PlaygamaRoomStatus {
     id: string
@@ -117,6 +123,9 @@ interface PlaygamaSdk {
     userService: {
         getUser(): Promise<PlaygamaPlayer>
         authorizeUser(): Promise<unknown>
+        // Opens the portal popup where the player edits their name and avatar.
+        changeName?: () => Promise<Partial<PlaygamaPlayer>>
+        getIsChangeNameSupported?: () => boolean
     }
     cloudSaveApi: {
         getState(): Promise<AnyRecord>
@@ -162,6 +171,9 @@ interface PlaygamaSdk {
     multiplayerService?: {
         getIsInviteToRoomSupported?: () => boolean
         inviteToRoom?: (invite: PlaygamaRoomInvite) => Promise<unknown>
+        getIsInviteLinkSupported?: () => boolean
+        // Link to the game page with the room code, built by the portal for its current locale.
+        getInviteLink?: (room: PlaygamaRoomLink) => Promise<string> | string
         // Room code of the invite link the game was opened with.
         getLaunchRoomId?: () => string | null
         setCurrentRoom?: (room: PlaygamaRoomStatus | null) => void
@@ -261,6 +273,10 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
         return this.#isSupported(this.#multiplayerService, 'inviteToRoom', 'getIsInviteToRoomSupported')
     }
 
+    get isMultiplayerRoomInviteLinkSupported(): boolean {
+        return this.#isSupported(this.#multiplayerService, 'getInviteLink', 'getIsInviteLinkSupported')
+    }
+
     get multiplayerLaunchRoomId(): string | null {
         return this.#getValue(this.#multiplayerService, 'getLaunchRoomId') ?? super.multiplayerLaunchRoomId
     }
@@ -268,6 +284,10 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
     // player
     get isPlayerAuthorizationSupported(): boolean {
         return this.#isPlayerAuthorizationSupported
+    }
+
+    get isPlayerEditProfileSupported(): boolean {
+        return this.#isSupported(this.#userService, 'changeName', 'getIsChangeNameSupported')
     }
 
     // payments
@@ -538,6 +558,13 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
         return promiseDecorator.promise
     }
 
+    editPlayerProfile(): Promise<unknown> {
+        return this.#call(this.#userService, 'changeName', ACTION_NAME.EDIT_PLAYER_PROFILE)
+            .then((player) => {
+                this.#applyPlayerProfile(player as Partial<PlaygamaPlayer> | null)
+            })
+    }
+
     // payments
     paymentsPurchase(id: string, options?: { externalId?: string }): Promise<unknown> {
         const product = this._paymentsGetProductPlatformData(id) as PlaygamaProductData | null
@@ -712,6 +739,17 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
         return this.#call(this.#multiplayerService, 'inviteToRoom', ACTION_NAME.INVITE_TO_ROOM, invite)
     }
 
+    getMultiplayerRoomInviteLink(room: PlaygamaRoomLink): Promise<string> {
+        return this.#call(this.#multiplayerService, 'getInviteLink', ACTION_NAME.GET_ROOM_INVITE_LINK, room)
+            .then((link) => {
+                if (typeof link !== 'string' || !link) {
+                    throw new Error('Invalid room invite link')
+                }
+
+                return link
+            })
+    }
+
     notifyMultiplayerRoomChanged(room: PlaygamaRoomStatus | null): void {
         const multiplayerService = this.#multiplayerService
         if (typeof multiplayerService?.setCurrentRoom !== 'function') {
@@ -794,6 +832,23 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
         })
     }
 
+    // Takes the name and avatar the player saved in the portal profile popup.
+    #applyPlayerProfile(player: Partial<PlaygamaPlayer> | null): void {
+        if (!player || typeof player !== 'object') {
+            return
+        }
+
+        if (typeof player.name === 'string') {
+            this._playerName = player.name
+        }
+
+        if (Array.isArray(player.photos)) {
+            this._playerPhotos = player.photos
+        }
+
+        this._playerExtra = { ...this._playerExtra, ...player }
+    }
+
     #resolveSupportedFeatures(): void {
         const sdk = this._platformSdk as PlaygamaSdk
         if (sdk.platformService?.getIsPlayerAuthorizationSupported) {
@@ -813,6 +868,10 @@ class PlaygamaPlatformBridge extends PlatformBridgeBase {
 
     get #socialService(): PlaygamaService {
         return (this._platformSdk as PlaygamaSdk | null)?.socialService as PlaygamaService
+    }
+
+    get #userService(): PlaygamaService {
+        return (this._platformSdk as PlaygamaSdk | null)?.userService as unknown as PlaygamaService
     }
 
     get #multiplayerService(): PlaygamaService {

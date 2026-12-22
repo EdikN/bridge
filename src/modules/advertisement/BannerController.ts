@@ -93,7 +93,9 @@ class BannerController {
     }
 
     hide(): void {
-        if (this.#state === BANNER_STATE.LOADING || this.#state === BANNER_STATE.HIDDEN) {
+        // Fork: a bridge that waits for the ad to fill can cancel a loading banner
+        const isLocked = this.#state === BANNER_STATE.LOADING && !this.#bridge.isBannerLoadingCancellable
+        if (isLocked || this.#state === BANNER_STATE.HIDDEN) {
             return
         }
 

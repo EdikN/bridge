@@ -1,6 +1,6 @@
 # Upgrading Over Upstream (Merge Skill)
 
-> **Status:** synced with upstream **v2.5.1** on 2026-12-09 (previous sync: v2.4.4 on 2026-12-01).
+> **Status:** synced with upstream **v2.5.3** on 2026-12-22 (previous sync: v2.5.1 on 2026-12-09).
 > The codebase is now TypeScript; all custom features below live in `.ts` files.
 >
 > What came in with v2.5.0–v2.5.1: the Playgama loader (type `playgama`, the new upstream
@@ -88,6 +88,12 @@ And `src/modules/platform/constants.ts` retains `OK_VK`, `GAME_MONETIZE`, `ANDRO
   viewport/orientation in `#safeArea`/`#safeAreaKey`; keep the fork's `isVibrationSupported`
   getter alongside it (getters first, then the private caching fields).
 
+- **Xiaomi** (`XiaomiPlatformBridge.ts`, `tests/src/platform-bridges/xiaomiPlatformBridge.spec.ts`):
+  `initialize()` never rejects and waits for `adsbygoogle.js` at most 5 s; the banner reuses
+  `#banner-container`, calls `adsbygoogle.push({})`, reports `shown` only on
+  `data-ad-status="filled"` (`failed` on `unfilled` or after 10 s), is a fixed-size unit.
+  `BannerController.hide()` cancels a loading banner when the bridge sets
+  `isBannerLoadingCancellable`.
 - `src/modules/advertisement/constants.ts` — `DEFAULT_MINIMUM_DELAY_BETWEEN_INTERSTITIAL = 80` (upstream: 60). Upstream's ad-frequency tests (`tests/src/platform-bridges/playgamaAdFrequency.spec.ts`) must stay value-agnostic: advance `DEFAULT_MINIMUM_DELAY_BETWEEN_INTERSTITIAL * 1000`, not a hardcoded `60_000`.
 - `src/lib/bridge-config/BridgeConfig.ts` — top-level `<platformId>` config fallback + `ok-vk` merge for OK
 - `src/modules/advertisement/dom.ts` — `showAdFailurePopup(platformId)` OK styling
